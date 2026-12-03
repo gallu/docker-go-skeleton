@@ -1,16 +1,31 @@
+# Go Webアプリケーション用のsystemd設定サンプル
+#
+# 本番環境に合わせて、サービス定義ファイル名、Description、
+# 実行ユーザー・グループ、作業ディレクトリ、
+# 環境変数設定ファイル、実行バイナリのパスを変更してください。
 [Unit]
 Description=Go Web Application
 After=network.target
 
 [Service]
 Type=simple
+
+# アプリケーションの実行ユーザー・グループ
+# 実際の運用環境に合わせて変更すること。
 User=app
 Group=app
+
+# アプリケーション起動時のカレントディレクトリ
+# アプリケーションが相対パスでファイルを参照する際の基準となる。
 WorkingDirectory=/opt/app
-Environment=GO_PORT=8080
-Environment=GO_HOST=127.0.0.1
-EnvironmentFile=-/etc/app/app.env
+
+# 実行するGoバイナリの絶対パス
+# WorkingDirectoryと同じディレクトリにある必要はない。
 ExecStart=/opt/app/app
+
+# 本番環境の環境変数設定ファイル（事前に作成必須）
+EnvironmentFile=/etc/app/app.env
+
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
