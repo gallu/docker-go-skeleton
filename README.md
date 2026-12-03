@@ -73,7 +73,7 @@ cp .env.sample .env
 rm ../docker-go-skeleton.zip
 ```
 
-Privateリポジトリは匿名ではダウンロードできません。Public公開後はGitHubアカウントなしでも取得できます。ZIPにはGit履歴が含まれないため、Gitで管理する場合は必要に応じて`git init`してください。ただし、既定では`src/`と`dist/`はGit管理対象外です。[GitHub公式のZIP取得説明](https://docs.github.com/en/repositories/working-with-files/using-files/downloading-source-code-archives)も参照してください。
+GitHubアカウントなしでも取得できます。ZIPにはGit履歴が含まれないため、Gitで管理する場合は必要に応じて`git init`してください。ただし、既定では`src/`と`dist/`はGit管理対象外です。[GitHub公式のZIP取得説明](https://docs.github.com/en/repositories/working-with-files/using-files/downloading-source-code-archives)も参照してください。
 
 ### GitHub Templateから作成する場合
 
@@ -89,7 +89,9 @@ sh scripts/setup.sh
 cp .env.sample .env  # 既存.envがある場合は上書きせず確認する
 ```
 
-ホストにGoがある場合の初期化:
+標準ライブラリのみの場合は、①skeletonを取得してsetup・`.env`作成、②`src/`でモジュールを初期化、③`src/main.go`を作成、④開発環境を起動、⑤HTTP応答を確認、の順です。外部ライブラリを使う場合は、③のソースにimportを記述した後、**起動前に**`go get`と`go mod tidy`を実行します。具体的なコマンドは下の「外部ライブラリの導入」を参照してください。
+
+ホストにGoがある場合の初期化（ホスト側、リポジトリルートから実行）:
 
 ```bash
 cd src
@@ -97,7 +99,7 @@ go mod init example.com/myapp
 cd ..
 ```
 
-ホストにGoがない場合も、依存サービスやAirを起動せず初期化できます。
+ホストにGoがない場合も、依存サービスやAirを起動せず初期化できます（ホスト側、リポジトリルートから実行）。
 
 ```bash
 docker compose run --rm --no-deps --build --user "$(id -u):$(id -g)" \
@@ -140,6 +142,98 @@ func main() {
 
 Dockerは`GO_PORT`を環境変数として渡すだけです。アプリ自身が読み取り、nginxの転送先と同じポートで待ち受ける必要があります。開発時に`127.0.0.1`だけで待ち受けると別コンテナのnginxから接続できません。本番サンプルの`GO_HOST`もアプリ側での対応が必要です。実際のアプリではSIGTERM/SIGINTに対するgraceful shutdownも実装してください。
 
+標準ライブラリのみの例は、以下をホスト側のリポジトリルートで実行して確認します。外部ライブラリを使う場合は、次節の依存関係の準備を終えてから起動してください。
+
+```bash
+docker compose up -d --build nginx go
+curl --fail http://localhost:8081/
+```
+
+期待する応答は`Hello, Go`です。`.env`などで`WEB_PORT`を変更した場合はURLも合わせます。起動直後はAirのビルド完了を待って再試行してください。
+
+### 外部ライブラリの導入
+
+外部ライブラリを使う場合の順序は、①上記のsetup・モジュール初期化、②ライブラリをimportするソースの作成、③`go get`、④`go mod tidy`、⑤開発環境の起動、⑥HTTP応答の確認です。ソース作成後に`go get`すれば、`go mod tidy`で使用中の依存関係を保持できます。**未登録のimportを残したまま起動すると、Airの最初のビルドが失敗します。** 依存関係の追加・整理は開発者が明示的に実行してください。起動・ビルドスクリプトは`go mod tidy`を自動実行しません。
+
+以下は手順確認用に`rsc.io/quote/v4`を使う例です。フレームワークの指定ではありません。上の`src/main.go`を作成した後、importブロックに`"rsc.io/quote/v4"`を加え、ハンドラーの`fmt.Fprintln(w, "Hello, Go")`を`fmt.Fprintln(w, quote.Go())`に変更します。実際のアプリでは選んだパッケージのimportパスと版に読み替えてください。
+
+ホストにGoがある場合（**ホスト側**、リポジトリルートから実行）:
+
+```bash
+cd src
+go get rsc.io/quote/v4@v4.0.1
+go mod tidy
+cd ..
+docker compose up -d --build nginx go
+curl --fail http://localhost:8081/
+```
+
+ホストにGoがない場合、**開発コンテナの起動前**でも、以下を**ホスト側のリポジトリルート**から実行できます。`go`サービスの作業ディレクトリは`/app`で、ホストの`src/`がマウントされています。`--no-deps`によりDB・Redis・nginxを起動しません。
+
+```bash
+docker compose run --rm --no-deps --build --user "$(id -u):$(id -g)" \
+  -e GOCACHE=/tmp/go-build -e GOPATH=/tmp/gopath \
+  -e GOMODCACHE=/tmp/gopath/pkg/mod go go get rsc.io/quote/v4@v4.0.1
+docker compose run --rm --no-deps --user "$(id -u):$(id -g)" \
+  -e GOCACHE=/tmp/go-build -e GOPATH=/tmp/gopath \
+  -e GOMODCACHE=/tmp/gopath/pkg/mod go go mod tidy
+docker compose up -d --build nginx go
+curl --fail http://localhost:8081/
+```
+
+ここまでのコマンドはすべてホスト側で実行します。`go get`・`go mod tidy`だけが一時コンテナ内の`/app`で動作します。各`run --rm`の一時キャッシュはコンテナ削除時に破棄されるため、次のコマンドやAirの初回ビルドで同じモジュールを再取得する場合があります。ネットワーク接続が必要です。
+
+**開発コンテナの起動後**に別の依存を追加する場合も、先にホスト側で`src/`のソースにimportを記述し、以下を**ホスト側のリポジトリルート**から実行します。例の`github.com/google/uuid`を使うなら、importに`"github.com/google/uuid"`を加え、例えばハンドラー内で`uuid.NewString()`を使用します。`compose exec`が起動済みのGoコンテナ内の`/app`でGoコマンドを実行します。
+
+```bash
+docker compose exec -T -u "$(id -u):$(id -g)" \
+  -e GOCACHE="/tmp/go-build-$(id -u)" \
+  -e GOPATH="/tmp/gopath-$(id -u)" \
+  -e GOMODCACHE="/tmp/gopath-$(id -u)/pkg/mod" \
+  go go get github.com/google/uuid@v1.6.0
+docker compose exec -T -u "$(id -u):$(id -g)" \
+  -e GOCACHE="/tmp/go-build-$(id -u)" \
+  -e GOPATH="/tmp/gopath-$(id -u)" \
+  -e GOMODCACHE="/tmp/gopath-$(id -u)/pkg/mod" \
+  go go mod tidy
+```
+
+起動済みコンテナのAirは通常rootで動いているため、`exec -u`ではUIDごとに別の`/tmp`キャッシュを指定し、キャッシュの所有者衝突を避けます。`go.mod`・`go.sum`はホストの実行ユーザーで更新されます。ソースを保存してから依存解決が終わるまでは一時的なAirビルドエラーやnginxの502があり得ます。`make exec-go`で開いたシェル内から操作する場合、作業ディレクトリは`/app`ですが通常はrootです。ホストのファイル所有者を揃えるには上のホスト側コマンドを使用してください。Linux/WSLのLinuxファイルシステムでのUID/GIDを想定し、`src/`と更新対象ファイルにそのユーザーの書き込み権限が必要です。
+
+`go get <パッケージパス>@<版>`は依存モジュールを`go.mod`へ追加・更新し、必要なソースを取得します。`go mod tidy`はソースとテストのimportに合わせて`go.mod`の不足・不要な要件、および`go.sum`の不足・不要なチェックサムを整理します。依存を追加した後やimportを変更した後に実行してください。`go get`だけをソース作成前に行い`go mod tidy`すると、未使用と判断された依存が削除されます。
+
+`go mod download`は指定した依存モジュール（引数省略時は現在のモジュールの依存）をキャッシュへ事前取得する補助コマンドです。**必須の初期化手順ではなく、`go get`や`go mod tidy`の代わりにもなりません。** 必要な場合の実行例は次のとおりです。ホストにGoがある場合はホスト側のリポジトリルートから実行します。
+
+```bash
+cd src
+go mod download
+cd ..
+```
+
+ホストにGoがない場合は、開発コンテナの起動前なら以下をホスト側のリポジトリルートから実行します。
+
+```bash
+docker compose run --rm --no-deps --build --user "$(id -u):$(id -g)" \
+  -e GOCACHE=/tmp/go-build -e GOPATH=/tmp/gopath \
+  -e GOMODCACHE=/tmp/gopath/pkg/mod go go mod download
+```
+
+開発コンテナの起動後なら、以下をホスト側のリポジトリルートから実行します。
+
+```bash
+docker compose exec -T -u "$(id -u):$(id -g)" \
+  -e GOCACHE="/tmp/go-build-$(id -u)" \
+  -e GOPATH="/tmp/gopath-$(id -u)" \
+  -e GOMODCACHE="/tmp/gopath-$(id -u)/pkg/mod" \
+  go go mod download
+```
+
+Docker経由のGoコマンドの作業ディレクトリは`/app`（ホストの`src/`）です。一時コンテナでの事前取得は、コンテナ削除時にキャッシュも消える点に注意してください。
+
+`src/go.mod`は`go mod init`で作成され、モジュールパス、要求するGoの版、依存モジュールの要件などを記録します。`go get`や`go mod tidy`などで依存を変更すると更新されます。`src/go.sum`は取得した依存モジュールの内容やその`go.mod`のチェックサムを記録し、依存の追加・取得・整理時に生成・更新されます。**依存の版を固定するロックファイルそのものではありません。** 使用する版の要件は主に`go.mod`にあり、`go.sum`には未使用の版のチェックサムも含まれることがあります。標準ライブラリのみなど依存がないモジュールでは、`go.sum`がなくても正常です。手編集・削除でエラーを隠さず、Goコマンドで両ファイルを管理してください。
+
+アプリケーション側のGitリポジトリでは、`go.mod`と、生成された`go.sum`を原則としてソースと一緒に管理します。このskeletonの`.gitignore`は`src/`全体を除外しているため、**skeleton側のGit管理だけではこれらは記録されません**。アプリケーションを別リポジトリ等で管理する際は、その管理対象に両ファイルを含めてください。
+
 ## 設定
 
 `.env`は省略可能です。未設定または空文字でも以下が適用されます。ホストの環境変数は`.env`より優先されます。
@@ -175,15 +269,29 @@ Composeの`${VAR:-default}`はホスト側で展開されます。nginx設定の
 
 ## 起動とAir
 
+以下はいずれもホスト側のリポジトリルートで実行します。`go.mod`とアプリを用意し、外部ライブラリの依存関係を整理してから起動してください。
+
 ```bash
 make up        # nginx、Go、Redis、MySQL、PostgreSQL
 make up-mysql  # nginx、Go、Redis、MySQL
 make up-pg     # nginx、Go、Redis、PostgreSQL
+docker compose up -d              # nginx、Go、Redis
+docker compose up -d --build nginx go  # nginx、Goのみ
 make ps
 make logs
 ```
 
-`http://localhost:8081/`へアクセスします。ポート変更時は`WEB_PORT`の値を使用してください。DB切替コマンドは不要側DBを停止しますが、コンテナは削除せず停止状態で保持します。named volumeのデータも残り、停止対象が存在しない初回起動でも実行できます。profilesなしの`docker compose up`ではDBは起動しません。Goは選択されたDBのhealthcheck成功を待ちます。アプリ側にも接続リトライ・切断回復が必要です。
+`http://localhost:8081/`へアクセスします。ポート変更時は`WEB_PORT`の値を使用してください。MySQL・PostgreSQL・Redisを使わない場合は`docker compose up -d --build nginx go`を使います。Composeの`nginx`→`go`依存だけを起動し、DB・Redisは新たに起動しません。`--build`は起動前に対象サービスのイメージをビルドします。
+
+| 起動コマンド | 新たに起動する構成 |
+|---|---|
+| `make up` | nginx、Go、Redis、MySQL、PostgreSQL |
+| `make up-mysql` | nginx、Go、Redis、MySQL。既存のPostgreSQLを停止 |
+| `make up-pg` | nginx、Go、Redis、PostgreSQL。既存のMySQLを停止 |
+| `docker compose up -d` | nginx、Go、Redis |
+| `docker compose up -d --build nginx go` | nginx、Go |
+
+DB切替コマンドは不要側DBを停止しますが、コンテナは削除せず停止状態で保持します。named volumeのデータも残り、停止対象が存在しない初回起動でも実行できます。**通常の`docker compose up`やサービス指定の起動は、以前に起動した不要なコンテナを自動停止するものではありません。** 現在の状態は`make ps`で確認し、不要なサービスは対象を確認して`docker compose stop <サービス名>`で停止してください。profilesなしの`docker compose up`ではDBは起動しません。Goは選択されたDBのhealthcheck成功を待ちます。アプリ側にも接続リトライ・切断回復が必要です。
 
 nginxの公開ポートは既定で`127.0.0.1:<WEB_PORT>`にバインドされ、ホスト自身からのみアクセスできます。外部公開する場合は`docker-compose.yml`のnginxの`ports`で`127.0.0.1:${WEB_PORT:-8081}:80`の行をコメントアウトし、直下の全インターフェース公開用の行を有効にしてください。両方を同時に有効にしないでください。Dockerのポート公開はホストの通常のファイアウォール規則を迂回する場合があるため、公開先とファイアウォールの実効設定を確認してください。開発用のこの環境をそのまま本番公開することは推奨しません。
 
@@ -197,7 +305,9 @@ Please create src/go.mod and a Go application.
 Example: cd src && go mod init example.com/myapp
 ```
 
-初期化・アプリ配置後、もう一度`make up`してください。`go.mod`はあるがコンパイルできない場合はAirがエラーをログに出して監視を継続します。`.go`、`go.mod`、`go.sum`、テンプレート等の保存で再ビルドし、成功後にプロセスを起動します。ビルドエラー時は古いプロセスを停止する設定です。nginxは起動直後や再ビルド中に502を返すことがあります。
+初期化・アプリ配置後、必要なサービス構成に応じた起動コマンドを再実行してください。
+
+`go.mod`はあるがコンパイルできない場合はAirがエラーをログに出して監視を継続します。`.go`、`go.mod`、`go.sum`、テンプレート等の保存で再ビルドし、成功後にプロセスを起動します。ビルドエラー時は古いプロセスを停止する設定です。nginxは起動直後や再ビルド中に502を返すことがあります。
 
 開発バイナリ・エラーログはコンテナ内の`/tmp/air/`に置き、本番の`dist/`と分離します。vendor・tmp・dist・.gitは監視対象外です。ファイル変更を検知できない環境では`docker/go/air.toml`の`[build]`に`poll = true`を追加してイメージを再ビルドしてください。
 
@@ -235,6 +345,32 @@ docker compose exec redis redis-cli ping
 DB初期化SQLはnamed volumeが空の初回のみ実行されます。SQL変更後にコンテナを再起動しても既存DBへ再適用されません。既存データには必要なSQLを確認して手動適用し、削除して作り直す場合は先にバックアップしてください。PostgreSQL 18のvolumeは`/var/lib/postgresql`へマウントします。旧メジャーバージョンのDB volumeを流用しないでください。
 
 RedisはPHP版同様、AOFなしの開発用途です。永続化を保証しません。DBやRedisをホストのGUIから操作する場合は、利用者が必要なサービスだけ`127.0.0.1`へのports設定を追加してください。
+
+### SQLiteを使用する場合
+
+SQLiteはアプリがDBファイルへ直接アクセスするため、独立したDBコンテナは不要です。SQLiteドライバーはアプリ側で選び、「外部ライブラリの導入」の手順で追加します。このskeletonは開発・本番とも`CGO_ENABLED=0`が既定です。採用するドライバーがcgoを要求する場合は、`CGO_ENABLED=1`、ビルドに必要なCコンパイラ・ライブラリ、対象OS/CPUと本番環境の互換性を確認してください（下記「Goバージョンとcgo」参照）。
+
+開発時にDBファイルを残すなら、例えばホストの`src/data/`内へ配置し、コンテナの`/app/data/`から参照するようアプリ側でパスを設定します。`src/`はbind mountなのでコンテナの再作成後もホストに残りますが、このskeletonのGit管理対象外です。ホストで編集するユーザーとコンテナ内でアプリを動かすユーザーの双方が、DBファイルと親ディレクトリへ必要なアクセス・書き込み権限を持つようにしてください。SQLiteの一時ファイル等のため、親ディレクトリへの書き込みも必要になる場合があります。
+
+`make build`で配布されるのは`dist/`のバイナリであり、開発用DBファイルは同梱されません。本番ではバイナリ設置場所と分け、専用ユーザーが書けるデータディレクトリにDBファイルを配置し、パスとバックアップ・復元方法をアプリに合わせて決めてください。既存の本番手順にある書き込み用データディレクトリの方針を適用します。
+
+## トラブルシューティング
+
+以下は、初期構築や開発時に発生する問題の確認・対処方法です。  
+Goコマンドはモジュールルートで実行します。ホスト側なら`src/`、Docker経由なら`go`コンテナ内の`/app`です。
+
+| 現象 | 確認と対処 |
+|---|---|
+| `go.mod`がない | ホスト側で`ls -l src/go.mod`を確認。なければ「取得後の初期化とアプリ配置」の`go mod init`を実行する。Goコンテナの`check-app.sh`は`Go application is not initialized.`と表示して終了する。 |
+| 外部ライブラリが依存関係に未登録 | Airのログを`docker compose logs go`で確認。`no required module provides package ...; to add it: go get ...`などが出たら、ソースのimportパスを確認し、上記の`go get`と`go mod tidy`を実行する。 |
+| `missing go.sum entry` | エラーに示されたモジュール・パッケージと`src/go.mod`・`src/go.sum`を確認。`go mod tidy`で必要なチェックサムを生成・整理し、残る場合はメッセージで指示された`go get`や取得失敗の原因を調べる。`go.sum`を手で空にしたり、検証を無効化したりしない。 |
+| `updates to go.mod needed` | ソースと`go.mod`の要件が一致しているか確認し、`go mod tidy`を実行して差分を確認する。依存の追加・版変更が必要なら`go get`を実行する。 |
+| Goと依存ライブラリの要求バージョンが不一致 | `src/go.mod`の`go`行、依存ライブラリの要求、コンテナの`go version`とビルドログを確認。`GOTOOLCHAIN=local`のため新しいツールチェーンは自動取得しない。互換な依存版を選ぶか、Goイメージ更新を別途検討する。確認せず`go`行だけを下げない。 |
+| nginxが502を返す | `docker compose ps`・`docker compose logs go nginx`でGoコンテナの状態とAirビルドエラーを確認。起動直後・再ビルド中なら完了後に再試行し、アプリが`GO_PORT`で全インターフェースに待ち受けているか確認する。 |
+| 生成ファイルの所有者・権限が合わない | ホスト側で`ls -l src/go.mod src/go.sum`と`ls -ld src dist`を確認。root所有や書き込み不可なら、対象ファイル・ディレクトリと実行ユーザーを確認し、必要な権限を個別に調整する。新規の依存操作は上記のUID/GID指定を使う。setupやビルドは再帰的な権限変更をしない。 |
+| 依存モジュールを取得できない | Goコマンドのエラー全文を確認し、ネットワーク・DNS・プロキシ、指定したモジュールパスと版、privateモジュールなら認証設定を確認する。一時コンテナのキャッシュは毎回破棄される。取得に失敗した場合、`go.sum`だけを手で編集しても解決しない。 |
+
+`missing go.sum entry`や`updates to go.mod needed`は状況により出力条件が異なります。実際のエラーを省略せずに確認してから対処してください。
 
 ## Makeコマンド
 
@@ -331,7 +467,9 @@ sudo chown root:app /etc/app/app.env
 sudo chmod 0640 /etc/app/app.env
 ```
 
-systemdのEnvironmentFileはシェルスクリプトではありません。`export`やコマンド置換は記述しません。DB等の本番設定もアプリの仕様に合わせます。本番のDB・Redisは別途準備してください。アプリに書込みが必要な場合は、バイナリ設置場所とは別に専用ユーザーが書けるデータディレクトリを用意します。
+systemdのEnvironmentFileはシェルスクリプトではありません。`export`やコマンド置換は記述しません。DB等の本番設定もアプリの仕様に合わせます。  
+MySQL・PostgreSQL・Redisを使用する場合は、本番環境用のサービスを別途準備してください。  
+アプリに書込みが必要な場合は、バイナリ設置場所とは別に専用ユーザーが書けるデータディレクトリを用意します。
 
 ### 3. systemdの設置と操作（本番サーバ）
 
@@ -406,6 +544,8 @@ DBスキーマ変更がある場合はバイナリだけのロールバックで
 
 - [Go公式: モジュールのレイアウト](https://go.dev/doc/modules/layout)
 - [Go公式: How to Write Go Code](https://go.dev/doc/code)
+- [Go公式: Managing dependencies](https://go.dev/doc/modules/managing-dependencies)
+- [Go公式: go.mod file reference](https://go.dev/doc/modules/gomod-ref)
 - [Go公式: Modules Reference](https://go.dev/ref/mod)
 - [golang-standards/project-layout](https://github.com/golang-standards/project-layout) — **非公式の参考例**です。Go公式標準や必須構成ではありません。
 - [Air公式](https://github.com/air-verse/air)
@@ -439,6 +579,21 @@ DBスキーマ変更がある場合はバイナリだけのロールバックで
 一時Goプログラム・テスト成果物は削除し、`src/`と`dist/`を空に戻しました。検証コンテナ・ネットワークと検証専用DB volumeは削除しました。Dockerイメージ・ビルドキャッシュは残しています。
 
 本番サーバへの配置、systemdの実起動、自動HTTPSの証明書発行、cgoを使うアプリ、arm64バイナリの実行は未検証です。`make clean`・`make all-clean`・`make disintegrate`は実行せずコマンド定義を確認しました。アプリを含まないため、アプリ固有のunit test・静的解析は実行していません。
+
+### 2026-12-03の追加検証
+
+Linux環境、Docker Engine 29.9.3、Compose v5.7.0で、リポジトリを`/tmp`へコピーし、`COMPOSE_PROJECT_NAME=go_readme_verify_20261203`、`WEB_PORT=18091`、`GO_PORT=18090`を指定して検証しました。ホストにGoはありません。以下はコピー内で行った確認であり、上の2026-10-23の結果は変更していません。
+
+| 確認内容 | 今回の結果 |
+|---|---|
+| `sh scripts/setup.sh`、Docker経由の`go mod init`、標準ライブラリのHTTPサンプル | `src/go.mod`作成、`docker compose up -d --build nginx go`でnginx・Goのみ起動、nginx経由で`Hello, Go`を確認 |
+| 起動前の`docker compose run --rm --no-deps`による`go get rsc.io/quote/v4@v4.0.1`と`go mod tidy` | 成功。`go.mod`更新と`go.sum`生成を確認し、Airビルド後にnginx経由で外部ライブラリを使った応答を確認 |
+| 起動後の`docker compose exec -T -u "$(id -u):$(id -g)"`による`go get github.com/google/uuid@v1.6.0`、`go mod tidy`、`go mod download` | 成功。import追加直後にAirが依存未登録を報告し、依存追加後に再ビルド・HTTP応答を確認 |
+| `stat -c '%n %u:%g %a' src/go.mod src/go.sum dist/app` | `go.mod`・`go.sum`はUID/GID 1000:1000、権限644。`make build`後の`dist/app`は同UID/GID、権限755 |
+| 外部依存を含むアプリで`make build`、`file dist/app` | 成功。Linux x86-64のELFバイナリを生成 |
+| `docker compose up -d`の後に`docker compose up -d --build nginx go` | 前者でRedisが起動し、後者の実行後もRedisは稼働したまま。profilesのサービス構成は`docker compose --profile mysql --profile postgres config --services`等でも確認 |
+
+ホストのGoコマンド、MySQL・PostgreSQLを伴う今回の起動、SQLiteドライバーとcgo、本番デプロイは今回未検証です。`make up`・`make up-mysql`・`make up-pg`の起動サービスはMakefileとComposeの定義から確認しました。
 
 ## ライセンス
 
