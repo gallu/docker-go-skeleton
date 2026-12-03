@@ -455,14 +455,19 @@ sudo useradd --system --user-group --home-dir /opt/app --shell /usr/sbin/nologin
 sudo install -d -o root -g app -m 0750 /opt/app /etc/app
 sudo install -o root -g app -m 0750 /tmp/app-upload /opt/app/app.new
 sudo mv /opt/app/app.new /opt/app/app
+```
+
+本番環境のアプリケーション用環境変数は`/etc/app/app.env`で一元管理し、systemdのサービス定義ファイルに値を直接記述しません。サービスを起動する前に、必ず次の手順で設定ファイルを作成します。
+
+```bash
 sudo vi /etc/app/app.env
 ```
 
-`/etc/app/app.env`の例:
+`/etc/app/app.env`に以下を記述します。
 
 ```dotenv
-GO_PORT=8080
 GO_HOST=127.0.0.1
+GO_PORT=8080
 ```
 
 ```bash
@@ -487,7 +492,9 @@ sudo systemctl status app
 sudo journalctl -u app -f
 ```
 
-サンプルは非rootの`app`ユーザー、絶対パス`/opt/app/app`、WorkingDirectory、任意のEnvironmentFile、異常終了時の5秒後再起動を指定しています。EnvironmentFileの先頭の`-`はファイル省略を許可します。アプリは標準出力・標準エラーへログを出し、journalで確認します。
+サンプルは非rootの`app`ユーザー、絶対パス`/opt/app/app`、WorkingDirectory、`EnvironmentFile=/etc/app/app.env`、異常終了時の5秒後再起動を指定しています。`/etc/app/app.env`が存在しない場合、サービスの起動は失敗します。アプリは標準出力・標準エラーへログを出し、journalで確認します。
+
+稼働中のアプリに`/etc/app/app.env`の変更を反映するには、`sudo systemctl restart app`でサービスを再起動します。`app.env`の内容だけを変更した場合は`systemctl daemon-reload`は不要です。
 
 ```bash
 sudo systemctl stop app
